@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        required: true
+      pr_number:
+        required: false
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ inputs.pr_number || inputs.commit_sha }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Validate
+        run: |
+          . scripts/inputs.sh
+          [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid input."; exit 1; }
+          [[ -z "$PR_NUMBER" || "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Invalid input."; exit 1; }
+
+      - name: Pending
+        id: pending
+        env:
+          GH_TOKEN: ${{ secrets.SERVICE_CI_TOKEN }}
+        run: |
+          . scripts/inputs.sh
+          gh api -X POST "repos/$SOURCE_REPO/statuses/$COMMIT_SHA" \
+            -f state=pending -f context=builder-ci -f description="Running" \
+            -f target_url="$RUN_URL" >/dev/null 2>&1 \
+            || { echo "::error::Status update failed."; exit 1; }
+
+      - name: Fetch
+        env:
+          TOKEN: ${{ secrets.SERVICE_CI_TOKEN }}
+        run: |
+          . scripts/inputs.sh
+          scripts/fetch-source.sh
+
+      - name: Run
+        run: |
+          . scripts/inputs.sh
+          scripts/run-checks.sh
+
+      - name: Report
+        if: ${{ !cancelled() && steps.pending.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.SERVICE_CI_TOKEN }}
+        run: |
+          . scripts/inputs.sh
+          node scripts/report.mjs
+
+      - name: Cleanup
+        if: always()
+        run: rm -rf src "$RUNNER_TEMP/ci-logs"
